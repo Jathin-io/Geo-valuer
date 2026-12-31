@@ -1,0 +1,157 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --color-obsidian: #03030A;
+  --color-midnight: #050514;
+  --color-cobalt: #1A00FF;
+  --color-violet-neon: #6C3BFF;
+  --color-lavender-rim: #C084FC;
+}
+
+@layer base {
+  html {
+    background-color: #03030A;
+    color: #FFFFFF;
+    font-family: var(--font-sans);
+  }
+
+  body {
+    background: linear-gradient(180deg, #03030A 0%, #050514 55%, #03030A 100%);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+/* Dark translucent glass surface (lightweight blur for 60fps scrolling) */
+.glass-card {
+  background: rgba(10, 10, 26, 0.78);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 24px;
+}
+
+.glass-card-hover {
+  transition: border-color 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.glass-card-hover:hover {
+  border-color: rgba(192, 132, 252, 0.35);
+  box-shadow: 0 20px 60px -15px rgba(108, 59, 255, 0.22),
+    inset 0 1px 0 0 rgba(192, 132, 252, 0.2);
+}
+
+/* Primary white pill button */
+.btn-primary-pill {
+  background-color: #FFFFFF;
+  color: #03030A;
+  font-weight: 500;
+  border-radius: 9999px;
+  transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.25s ease;
+}
+
+.btn-primary-pill:hover {
+  box-shadow: 0 0 28px rgba(255, 255, 255, 0.35),
+    0 0 60px rgba(108, 59, 255, 0.28);
+  transform: translateY(-1px);
+}
+
+.btn-primary-pill:active {
+  transform: translateY(0);
+}
+
+/* Secondary ghost pill button */
+.btn-ghost-pill {
+  background-color: rgba(255, 255, 255, 0.03);
+  color: #FFFFFF;
+  font-weight: 500;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  transition: background-color 0.25s ease,
+    border-color 0.25s ease,
+    transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.btn-ghost-pill:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.38);
+  transform: translateY(-1px);
+}
+
+/* Subtle coordinate grid background */
+.cosmic-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 64px 64px;
+}
+
+/* Custom subtle scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #03030A;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(192, 132, 252, 0.35);
+}
+
+/* Clean A4 print styling for window.print() */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  #gv-print-sheet,
+  #gv-print-sheet * {
+    visibility: visible !important;
+  }
+
+  #gv-print-sheet {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: #ffffff !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
