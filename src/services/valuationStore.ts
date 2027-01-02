@@ -8,6 +8,7 @@ export type LandType =
   | 'Open Plot / Layout';
 
 export type PinCategory = 'direct' | 'enquiry' | 'custom';
+export type ValueUnit = 'cent' | 'sqft' | 'acre';
 
 export interface ValuationPin {
   id: string;
@@ -18,6 +19,8 @@ export interface ValuationPin {
   location: string;
   ratePerCent: number;
   ratePerAcre: number;
+  siteValue?: number;
+  valueUnit?: ValueUnit;
   year: number;
   landType: LandType;
   surveyNumber: string;
@@ -48,6 +51,34 @@ export interface ValuationRepository {
 }
 
 const STORAGE_KEY = 'geovaluer_pins_v1';
+const UNIT_META_KEY = 'geovaluer_pin_units_v1';
+
+function readUnitMeta(): Record<string, { siteValue: number; valueUnit: ValueUnit }> {
+  try {
+    const raw = localStorage.getItem(UNIT_META_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, { siteValue: number; valueUnit: ValueUnit }>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveUnitMeta(id: string, siteValue?: number, valueUnit?: ValueUnit): void {
+  if (!siteValue || !valueUnit) return;
+  try {
+    const map = readUnitMeta();
+    map[id] = { siteValue, valueUnit };
+    localStorage.setItem(UNIT_META_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function attachUnitMeta(pin: ValuationPin): ValuationPin {
+  if (pin.valueUnit && pin.siteValue) return pin;
+  const meta = readUnitMeta()[pin.id];
+  if (!meta) return pin;
+  return { ...pin, siteValue: meta.siteValue, valueUnit: meta.valueUnit };
+}
 
 const SEED_PINS: ValuationPin[] = [
   {
@@ -217,7 +248,7 @@ class SupabaseValuationRepository implements ValuationRepository {
     }
 
     lastStoreNotice = null;
-    return (data as ValuationRow[]).map(mapRowToPin);
+    return (data as ValuationRow[]).map(mapRowToPin).map(attachUnitMeta);
   }
 
   async searchPinsByLocation(query: string): Promise<ValuationPin[]> {
@@ -285,7 +316,9 @@ class SupabaseValuationRepository implements ValuationRepository {
     }
 
     lastStoreNotice = null;
-    return mapRowToPin(data as ValuationRow);
+    const created = mapRowToPin(data as ValuationRow);
+    saveUnitMeta(created.id, input.siteValue, input.valueUnit);
+    return { ...created, siteValue: input.siteValue, valueUnit: input.valueUnit };
   }
 
   async updatePin(id: string, updates: UpdatePinInput): Promise<ValuationPin> {
@@ -331,7 +364,13 @@ class SupabaseValuationRepository implements ValuationRepository {
     }
 
     lastStoreNotice = null;
-    return mapRowToPin(data as ValuationRow);
+    const updated = mapRowToPin(data as ValuationRow);
+    saveUnitMeta(updated.id, updates.siteValue, updates.valueUnit);
+    return attachUnitMeta({
+      ...updated,
+      ...(updates.siteValue !== undefined ? { siteValue: updates.siteValue } : {}),
+      ...(updates.valueUnit !== undefined ? { valueUnit: updates.valueUnit } : {}),
+    });
   }
 
   async deletePin(id: string): Promise<void> {
@@ -511,6 +550,40 @@ export function formatINR(amount: number): string {
     currency: 'INR',
     maximumFractionDigits: 0,
   }).format(amount);
+}
+
+export function getPinDisplayRate(pin: ValuationPin): {
+  value: number;
+  unitLabel: string;
+  compact: string;
+} {
+  const unit: ValueUnit = pin.valueUnit ?? 'cent';
+  let value = pin.ratePerCent;
+  let unitLabel = 'cent';
+
+  if (unit === 'sqft') {
+    value = pin.siteValue ?? Math.round(pin.ratePerCent / 435.6);
+    unitLabel = 'sqft';
+  } else if (unit === 'acre') {
+    value = pin.siteValue ?? pin.ratePerAcre;
+    unitLabel = 'acre';
+  }
+
+  let compact: string;
+  if (value >= 10000000) {
+    const cr = value / 10000000;
+    compact = `₹${Number.isInteger(cr) ? cr : cr.toFixed(2)}Cr/${unitLabel}`;
+  } else if (value >= 100000) {
+    const lakhs = value / 100000;
+    compact = `₹${Number.isInteger(lakhs) ? lakhs : lakhs.toFixed(1)}L/${unitLabel}`;
+  } else if (value >= 1000) {
+    const k = value / 1000;
+    compact = `₹${Number.isInteger(k) ? k : k.toFixed(1)}K/${unitLabel}`;
+  } else {
+    compact = `₹${value}/${unitLabel}`;
+  }
+
+  return { value, unitLabel, compact };
 }
 
 export function exportPinsToCsv(pins: ValuationPin[]): void {

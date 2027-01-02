@@ -27,6 +27,7 @@ import {
   ValuationPin,
   exportPinsToCsv,
   formatINR,
+  getPinDisplayRate,
   getStoreNotice,
   valuationRepo,
 } from '../services/valuationStore';
@@ -63,18 +64,6 @@ const CATEGORY_META: Record<PinCategory, { label: string; color: string }> = {
 };
 
 const CUSTOM_COLOR_SWATCHES = ['#0EA5E9', '#EF4444', '#14B8A6', '#EAB308', '#EC4899'];
-
-function formatCompactINR(ratePerCent: number): string {
-  if (ratePerCent >= 100000) {
-    const lakhs = ratePerCent / 100000;
-    return `₹${Number.isInteger(lakhs) ? lakhs : lakhs.toFixed(1)}L/cent`;
-  }
-  if (ratePerCent >= 1000) {
-    const k = Math.round(ratePerCent / 1000);
-    return `₹${k}K/cent`;
-  }
-  return `₹${ratePerCent}/cent`;
-}
 
 function getPinColor(pin: ValuationPin): string {
   if (pin.category === 'enquiry') return CATEGORY_META.enquiry.color;
@@ -199,8 +188,8 @@ export function GeoValuerApp({
     setClientName(pin.clientName);
     setBankBranch(pin.valuerName);
     setLocation(pin.location);
-    setValueUnit('cent');
-    setSiteValue(String(pin.ratePerCent));
+    setValueUnit(pin.valueUnit ?? 'cent');
+    setSiteValue(String(pin.siteValue ?? pin.ratePerCent));
     setYear(pin.year);
     setLandType(pin.landType);
     setSurveyNumber(pin.surveyNumber);
@@ -381,7 +370,8 @@ export function GeoValuerApp({
     const showZoomLabels = mapZoom >= 15;
     pinsToRender.forEach((pin) => {
       const color = getPinColor(pin);
-      const labelText = showZoomLabels ? formatCompactINR(pin.ratePerCent) : null;
+      const displayRate = getPinDisplayRate(pin);
+      const labelText = showZoomLabels ? displayRate.compact : null;
       const icon = createCategoryPinIcon(color, labelText);
 
       const marker = L.marker([pin.lat, pin.lng], { icon });
@@ -399,8 +389,7 @@ export function GeoValuerApp({
           <div style="font-size:11px;color:#4B5563;margin-bottom:2px;">${safeSurvey} • ${safeLandType} (${pin.year})</div>
           <div style="font-size:11px;color:#4B5563;margin-bottom:2px;">${safeLocation}</div>
           <div style="font-size:11px;color:#6D28D9;margin-bottom:6px;">Valuer: ${safeValuer}</div>
-          <div style="font-weight:600;font-size:12px;color:#4C1D95;">${formatINR(pin.ratePerCent)} / cent</div>
-          <div style="font-size:11px;color:#6B7280;margin-bottom:6px;">${formatINR(pin.ratePerAcre)} / acre</div>
+          <div style="font-weight:600;font-size:12px;color:#4C1D95;">${formatINR(displayRate.value)} / ${displayRate.unitLabel}</div>
           ${safeNotes ? `<div style="font-size:10px;color:#6B7280;margin-bottom:8px;line-height:1.35;">${safeNotes}</div>` : ''}
           <button type="button" data-edit-pin-id="${safeId}" style="width:100%;padding:5px 10px;border-radius:9999px;border:1px solid #6C3BFF;background:#F5F3FF;color:#4C1D95;font-size:11px;font-weight:600;cursor:pointer;">Edit Pin</button>
         </div>`
@@ -592,6 +581,8 @@ export function GeoValuerApp({
           location: location.trim(),
           ratePerCent: centVal,
           ratePerAcre: acreVal,
+          siteValue: Number(siteValue) || centVal,
+          valueUnit,
           year,
           landType,
           surveyNumber: surveyNumber.trim() || 'N/A',
@@ -614,6 +605,8 @@ export function GeoValuerApp({
           location: location.trim(),
           ratePerCent: centVal,
           ratePerAcre: acreVal,
+          siteValue: Number(siteValue) || centVal,
+          valueUnit,
           year,
           landType,
           surveyNumber: surveyNumber.trim() || 'N/A',
@@ -1028,10 +1021,10 @@ export function GeoValuerApp({
 
                         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-2 text-[11px]">
                           <span className="font-medium text-white/90">
-                            {formatINR(pin.ratePerCent)} / cent{' '}
-                            <span className="text-white/45">
-                              ({formatINR(pin.ratePerAcre)} / acre)
-                            </span>
+                            {(() => {
+                              const dr = getPinDisplayRate(pin);
+                              return `${formatINR(dr.value)} / ${dr.unitLabel}`;
+                            })()}
                           </span>
                           <span className="text-white/50">
                             {pin.landType} • {pin.year}
