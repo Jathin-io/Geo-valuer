@@ -178,6 +178,8 @@ interface ValuationRow {
   category: string | null;
   custom_category_label: string | null;
   custom_category_color: string | null;
+  value_unit?: string | null;
+  site_value?: number | null;
   report_url: string | null;
   report_filename: string | null;
   created_at: string;
@@ -187,6 +189,8 @@ function mapRowToPin(row: ValuationRow): ValuationPin {
   const ratePerCent = Number(row.rate_per_cent);
   const cat =
     row.category === 'enquiry' || row.category === 'custom' ? row.category : 'direct';
+  const unit: ValueUnit =
+    row.value_unit === 'sqft' || row.value_unit === 'acre' ? row.value_unit : 'cent';
   return {
     id: row.id,
     lat: Number(row.lat),
@@ -196,6 +200,8 @@ function mapRowToPin(row: ValuationRow): ValuationPin {
     location: row.location,
     ratePerCent,
     ratePerAcre: Math.round(ratePerCent * 100),
+    siteValue: row.site_value != null ? Number(row.site_value) : undefined,
+    valueUnit: row.value_unit ? unit : undefined,
     year: row.year,
     landType: row.land_type as LandType,
     surveyNumber: row.survey_number,
@@ -286,28 +292,44 @@ class SupabaseValuationRepository implements ValuationRepository {
       return localFallbackRepo.createPin(input);
     }
 
-    const { data, error } = await supabase
+    const basePayload = {
+      user_id: session.user.id,
+      client_name: input.clientName,
+      valuer_name: input.valuerName,
+      location: input.location,
+      rate_per_cent: input.ratePerCent,
+      year: input.year,
+      land_type: input.landType,
+      survey_number: input.surveyNumber,
+      notes: input.notes,
+      lat: input.lat,
+      lng: input.lng,
+      category: input.category ?? 'direct',
+      custom_category_label: input.customCategoryLabel ?? null,
+      custom_category_color: input.customCategoryColor ?? null,
+      report_url: input.reportUrl ?? null,
+      report_filename: input.reportFilename ?? null,
+    };
+
+    let { data, error } = await supabase
       .from('valuations')
       .insert({
-        user_id: session.user.id,
-        client_name: input.clientName,
-        valuer_name: input.valuerName,
-        location: input.location,
-        rate_per_cent: input.ratePerCent,
-        year: input.year,
-        land_type: input.landType,
-        survey_number: input.surveyNumber,
-        notes: input.notes,
-        lat: input.lat,
-        lng: input.lng,
-        category: input.category ?? 'direct',
-        custom_category_label: input.customCategoryLabel ?? null,
-        custom_category_color: input.customCategoryColor ?? null,
-        report_url: input.reportUrl ?? null,
-        report_filename: input.reportFilename ?? null,
+        ...basePayload,
+        value_unit: input.valueUnit ?? 'cent',
+        site_value: input.siteValue ?? input.ratePerCent,
       })
       .select()
       .single();
+
+    if (error && /value_unit|site_value|schema cache/i.test(error.message)) {
+      const retry = await supabase
+        .from('valuations')
+        .insert(basePayload)
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error || !data) {
       const msg = error?.message ?? 'Failed to insert valuation pin into Supabase.';
@@ -350,12 +372,29 @@ class SupabaseValuationRepository implements ValuationRepository {
     if (updates.reportUrl !== undefined) payload.report_url = updates.reportUrl;
     if (updates.reportFilename !== undefined) payload.report_filename = updates.reportFilename;
 
-    const { data, error } = await supabase
+    const unitPayload = {
+      ...payload,
+      ...(updates.valueUnit !== undefined ? { value_unit: updates.valueUnit } : {}),
+      ...(updates.siteValue !== undefined ? { site_value: updates.siteValue } : {}),
+    };
+
+    let { data, error } = await supabase
       .from('valuations')
-      .update(payload)
+      .update(unitPayload)
       .eq('id', id)
       .select()
       .single();
+
+    if (error && /value_unit|site_value|schema cache/i.test(error.message)) {
+      const retry = await supabase
+        .from('valuations')
+        .update(payload)
+        .eq('id', id)
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error || !data) {
       console.error('Supabase updatePin failed:', error?.message);

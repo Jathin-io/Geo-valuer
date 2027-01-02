@@ -1309,12 +1309,6 @@ export function GeoValuerApp({
                       <option value="acre">per acre</option>
                     </select>
                   </div>
-                  {computedRates.perCent > 0 && (
-                    <p className="mt-1.5 font-mono text-[10px] text-[#C084FC]">
-                      {formatINR(computedRates.perCent)} / cent • {formatINR(computedRates.perAcre)}{' '}
-                      / acre
-                    </p>
-                  )}
                 </div>
 
                 {/* Pin Category Selector */}

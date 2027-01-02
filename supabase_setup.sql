@@ -36,6 +36,12 @@ alter table public.valuations
 alter table public.valuations
   add column if not exists custom_category_color text;
 
+alter table public.valuations
+  add column if not exists value_unit text not null default 'cent';
+
+alter table public.valuations
+  add column if not exists site_value numeric;
+
 -- Ensure authenticated role has table privileges
 grant usage on schema public to authenticated;
 grant select, insert, update, delete on public.valuations to authenticated;
