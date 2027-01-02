@@ -16,12 +16,14 @@ import {
   CheckCircle2,
   AlertCircle,
   FileText,
+  Loader2,
   Pencil,
   Upload,
   X,
 } from 'lucide-react';
 import {
   LandType,
+  PinCategory,
   ValuationPin,
   exportPinsToCsv,
   formatINR,
@@ -53,6 +55,54 @@ const LAND_TYPES: LandType[] = [
 ];
 
 const RADIUS_OPTIONS = [1, 2, 5] as const;
+
+const CATEGORY_META: Record<PinCategory, { label: string; color: string }> = {
+  direct: { label: 'Direct Assessment', color: '#10B981' },
+  enquiry: { label: 'Local Enquiry', color: '#F59E0B' },
+  custom: { label: 'Custom Pin', color: '#0EA5E9' },
+};
+
+const CUSTOM_COLOR_SWATCHES = ['#0EA5E9', '#EF4444', '#14B8A6', '#EAB308', '#EC4899'];
+
+function formatCompactINR(ratePerCent: number): string {
+  if (ratePerCent >= 100000) {
+    const lakhs = ratePerCent / 100000;
+    return `₹${Number.isInteger(lakhs) ? lakhs : lakhs.toFixed(1)}L/cent`;
+  }
+  if (ratePerCent >= 1000) {
+    const k = Math.round(ratePerCent / 1000);
+    return `₹${k}K/cent`;
+  }
+  return `₹${ratePerCent}/cent`;
+}
+
+function getPinColor(pin: ValuationPin): string {
+  if (pin.category === 'enquiry') return CATEGORY_META.enquiry.color;
+  if (pin.category === 'custom') return pin.customCategoryColor || CATEGORY_META.custom.color;
+  return CATEGORY_META.direct.color;
+}
+
+function createCategoryPinIcon(color: string, zoomValueLabel?: string | null): L.DivIcon {
+  const badgeHtml = zoomValueLabel
+    ? `<div style="position:absolute;bottom:34px;left:50%;transform:translateX(-50%);white-space:nowrap;padding:2px 7px;border-radius:9999px;background:rgba(15,23,42,0.92);color:#ffffff;border:1px solid ${color};font-family:Inter,sans-serif;font-size:10px;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,0.45);pointer-events:none;">${escapeHtml(zoomValueLabel)}</div>`
+    : '';
+
+  return L.divIcon({
+    className: 'gv-category-pin',
+    html: `
+      <div style="position:relative;width:28px;height:34px;display:flex;align-items:flex-end;justify-content:center;">
+        ${badgeHtml}
+        <svg width="26" height="34" viewBox="0 0 26 34" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter:drop-shadow(0 3px 5px rgba(0,0,0,0.5));">
+          <path d="M13 1C6.925 1 2 5.925 2 12C2 19.75 13 33 13 33C13 33 24 19.75 24 12C24 5.925 19.075 1 13 1Z" fill="${color}" stroke="#FFFFFF" stroke-width="1.6"/>
+          <circle cx="13" cy="12" r="4.2" fill="#FFFFFF"/>
+        </svg>
+      </div>
+    `,
+    iconSize: [28, 34],
+    iconAnchor: [14, 33],
+    popupAnchor: [0, -30],
+  });
+}
 
 function escapeHtml(str: string): string {
   return str
@@ -86,10 +136,13 @@ export function GeoValuerApp({
     () => initialFocusCoords ?? { lat: 15.8281, lng: 78.0373 }
   );
   const [radiusKm, setRadiusKm] = useState<1 | 2 | 5>(2);
+  const [mapZoom, setMapZoom] = useState<number>(() => (initialFocusCoords ? 16 : 14));
   const [sideTab, setSideTab] = useState<'lookup' | 'form'>('lookup');
 
   // Parser & GPS state
   const [searchInput, setSearchInput] = useState('');
+  const [locationSearchQuery, setLocationSearchQuery] = useState<string | null>(null);
+  const [locationSearchResults, setLocationSearchResults] = useState<ValuationPin[] | null>(null);
   const [locating, setLocating] = useState(false);
   const [parseFeedback, setParseFeedback] = useState<{
     type: 'ok' | 'err';
@@ -98,17 +151,35 @@ export function GeoValuerApp({
 
   // Form state
   const [clientName, setClientName] = useState('');
-  const [valuerName, setValuerName] = useState('');
+  const [bankBranch, setBankBranch] = useState('');
   const [location, setLocation] = useState('Kurnool, AP');
-  const [ratePerCent, setRatePerCent] = useState<string>('125000');
-  const [ratePerAcre, setRatePerAcre] = useState<string>('12500000');
+  const [siteValue, setSiteValue] = useState<string>('125000');
+  const [valueUnit, setValueUnit] = useState<'cent' | 'sqft' | 'acre'>('cent');
   const [year, setYear] = useState<number>(2026);
   const [landType, setLandType] = useState<LandType>('Residential');
   const [surveyNumber, setSurveyNumber] = useState('');
   const [notes, setNotes] = useState('');
+  const [pinCategory, setPinCategory] = useState<PinCategory>('direct');
+  const [customCategoryLabel, setCustomCategoryLabel] = useState('');
+  const [customCategoryColor, setCustomCategoryColor] = useState('#0EA5E9');
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [storeNotice, setStoreNotice] = useState<string | null>(null);
+  const [missingScanFields, setMissingScanFields] = useState<string[]>([]);
+
+  const computedRates = useMemo(() => {
+    const num = Number(siteValue);
+    if (!Number.isFinite(num) || num <= 0) {
+      return { perCent: 0, perAcre: 0 };
+    }
+    if (valueUnit === 'cent') {
+      return { perCent: Math.round(num), perAcre: Math.round(num * 100) };
+    }
+    if (valueUnit === 'sqft') {
+      return { perCent: Math.round(num * 435.6), perAcre: Math.round(num * 43560) };
+    }
+    return { perCent: Math.round(num / 100), perAcre: Math.round(num) };
+  }, [siteValue, valueUnit]);
 
   // Report scanner & preview state
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -126,14 +197,17 @@ export function GeoValuerApp({
   const startEditingPin = (pin: ValuationPin) => {
     setEditingPinId(pin.id);
     setClientName(pin.clientName);
-    setValuerName(pin.valuerName);
+    setBankBranch(pin.valuerName);
     setLocation(pin.location);
-    setRatePerCent(String(pin.ratePerCent));
-    setRatePerAcre(String(pin.ratePerAcre));
+    setValueUnit('cent');
+    setSiteValue(String(pin.ratePerCent));
     setYear(pin.year);
     setLandType(pin.landType);
     setSurveyNumber(pin.surveyNumber);
     setNotes(pin.notes);
+    setPinCategory(pin.category ?? 'direct');
+    setCustomCategoryLabel(pin.customCategoryLabel ?? '');
+    setCustomCategoryColor(pin.customCategoryColor ?? '#0EA5E9');
     setActiveCoords({ lat: pin.lat, lng: pin.lng });
     setSearchInput(`${pin.lat}, ${pin.lng}`);
     mapRef.current?.flyTo([pin.lat, pin.lng], 16, { duration: 0.85 });
@@ -143,17 +217,21 @@ export function GeoValuerApp({
   const cancelEdit = () => {
     setEditingPinId(null);
     setClientName('');
-    setValuerName('');
+    setBankBranch('');
     setLocation('Kurnool, AP');
-    setRatePerCent('125000');
-    setRatePerAcre('12500000');
+    setValueUnit('cent');
+    setSiteValue('125000');
     setYear(2026);
     setLandType('Residential');
     setSurveyNumber('');
     setNotes('');
+    setPinCategory('direct');
+    setCustomCategoryLabel('');
+    setCustomCategoryColor('#0EA5E9');
     setUploadedFile(null);
     setUploadedFileMeta(null);
     setScanStatus(null);
+    setSaveError(null);
   };
 
   // Load initial pins from repository
@@ -241,12 +319,16 @@ export function GeoValuerApp({
       fillOpacity: 0.14,
     }).addTo(map);
 
-    // Auto pin drop on map click
+    // Auto pin drop on map click & track zoom level for value labels
     map.on('click', (e: L.LeafletMouseEvent) => {
       setActiveCoords({
         lat: Number(e.latlng.lat.toFixed(6)),
         lng: Number(e.latlng.lng.toFixed(6)),
       });
+    });
+
+    map.on('zoomend', () => {
+      setMapZoom(map.getZoom());
     });
 
     mapRef.current = map;
@@ -285,9 +367,9 @@ export function GeoValuerApp({
     }
     if (radiusCircleRef.current) {
       radiusCircleRef.current.setLatLng([activeCoords.lat, activeCoords.lng]);
-      radiusCircleRef.current.setRadius(radiusKm * 1000);
+      radiusCircleRef.current.setRadius(locationSearchResults !== null ? 0 : radiusKm * 1000);
     }
-  }, [activeCoords, radiusKm]);
+  }, [activeCoords, radiusKm, locationSearchResults]);
 
   // Render saved pins on map
   useEffect(() => {
@@ -295,13 +377,12 @@ export function GeoValuerApp({
     if (!group) return;
     group.clearLayers();
 
-    pins.forEach((pin) => {
-      const icon = L.divIcon({
-        className: 'gv-saved-pin',
-        html: `<div style="width:14px;height:14px;border-radius:9999px;background:#6C3BFF;border:2px solid #C084FC;box-shadow:0 0 12px rgba(108,59,255,0.85);"></div>`,
-        iconSize: [14, 14],
-        iconAnchor: [7, 7],
-      });
+    const pinsToRender = locationSearchResults ?? pins;
+    const showZoomLabels = mapZoom >= 15;
+    pinsToRender.forEach((pin) => {
+      const color = getPinColor(pin);
+      const labelText = showZoomLabels ? formatCompactINR(pin.ratePerCent) : null;
+      const icon = createCategoryPinIcon(color, labelText);
 
       const marker = L.marker([pin.lat, pin.lng], { icon });
       const safeId = escapeHtml(pin.id);
@@ -336,10 +417,16 @@ export function GeoValuerApp({
       });
       marker.addTo(group);
     });
-  }, [pins]);
+  }, [pins, locationSearchResults, mapZoom]);
 
-  // Nearby pins filtered by Today's Lookup radius
+  // Nearby pins filtered by Today's Lookup radius (or bypassed during location name search)
   const nearbyPins = useMemo(() => {
+    if (locationSearchResults !== null) {
+      return locationSearchResults.map((pin) => ({
+        pin,
+        distanceKm: haversineDistanceKm(activeCoords.lat, activeCoords.lng, pin.lat, pin.lng),
+      }));
+    }
     return pins
       .map((pin) => ({
         pin,
@@ -347,7 +434,7 @@ export function GeoValuerApp({
       }))
       .filter((item) => item.distanceKm <= radiusKm)
       .sort((a, b) => a.distanceKm - b.distanceKm);
-  }, [pins, activeCoords, radiusKm]);
+  }, [pins, activeCoords, radiusKm, locationSearchResults]);
 
   // Summary metrics for Today's Lookup
   const summary = useMemo(() => {
@@ -368,44 +455,55 @@ export function GeoValuerApp({
     return notes.trim() ? notes.trim().split(/\s+/).length : 0;
   }, [notes]);
 
-  // Automatic Per Cent <-> Per Acre conversion (1 Acre = 100 Cents)
-  const handleRatePerCentChange = (val: string) => {
-    setRatePerCent(val);
-    const num = Number(val);
-    if (val === '' || Number.isNaN(num)) {
-      setRatePerAcre('');
-    } else {
-      setRatePerAcre(String(Math.round(num * 100)));
-    }
+  const clearLocationSearch = () => {
+    setSearchInput('');
+    setLocationSearchQuery(null);
+    setLocationSearchResults(null);
+    setParseFeedback(null);
+    mapRef.current?.flyTo([activeCoords.lat, activeCoords.lng], 14, { duration: 0.7 });
   };
 
-  const handleRatePerAcreChange = (val: string) => {
-    setRatePerAcre(val);
-    const num = Number(val);
-    if (val === '' || Number.isNaN(num)) {
-      setRatePerCent('');
-    } else {
-      setRatePerCent(String(Math.round(num / 100)));
-    }
-  };
-
-  const handleParseLocation = (e: FormEvent) => {
+  const handleParseLocation = async (e: FormEvent) => {
     e.preventDefault();
-    const parsed = parseLocationInput(searchInput);
-    if (!parsed) {
-      setParseFeedback({
-        type: 'err',
-        msg: 'Paste "lat, lng" (e.g. 15.8281, 78.0373) or a Google Maps URL.',
-      });
+    const trimmed = searchInput.trim();
+    if (!trimmed) {
+      clearLocationSearch();
       return;
     }
-    setActiveCoords({ lat: parsed.lat, lng: parsed.lng });
-    mapRef.current?.flyTo([parsed.lat, parsed.lng], 15, { duration: 0.9 });
-    setParseFeedback({
-      type: 'ok',
-      msg: `Pinned ${parsed.lat.toFixed(4)}, ${parsed.lng.toFixed(4)} (${parsed.source})`,
-    });
-    setTimeout(() => setParseFeedback(null), 3000);
+
+    const parsed = parseLocationInput(trimmed);
+    if (parsed) {
+      setLocationSearchQuery(null);
+      setLocationSearchResults(null);
+      setActiveCoords({ lat: parsed.lat, lng: parsed.lng });
+      mapRef.current?.flyTo([parsed.lat, parsed.lng], 15, { duration: 0.9 });
+      setParseFeedback({
+        type: 'ok',
+        msg: `Pinned ${parsed.lat.toFixed(4)}, ${parsed.lng.toFixed(4)} (${parsed.source})`,
+      });
+      setTimeout(() => setParseFeedback(null), 3000);
+      return;
+    }
+
+    // Text location query: match saved location field & bypass radius filter
+    const matches = await valuationRepo.searchPinsByLocation(trimmed);
+    setLocationSearchQuery(trimmed);
+    setLocationSearchResults(matches);
+    setSideTab('lookup');
+
+    if (matches.length > 0 && mapRef.current) {
+      const bounds = L.latLngBounds(matches.map((p) => [p.lat, p.lng] as [number, number]));
+      mapRef.current.fitBounds(bounds, { padding: [48, 48], maxZoom: 16 });
+      setParseFeedback({
+        type: 'ok',
+        msg: `Found ${matches.length} ${matches.length === 1 ? 'pin' : 'pins'} matching "${trimmed}"`,
+      });
+    } else {
+      setParseFeedback({
+        type: 'err',
+        msg: `No saved pins found for location "${trimmed}".`,
+      });
+    }
   };
 
   const handleUseLiveLocation = () => {
@@ -452,12 +550,26 @@ export function GeoValuerApp({
 
   const handleSavePin = async (e: FormEvent) => {
     e.preventDefault();
-    const centVal = Number(ratePerCent) || 0;
-    const acreVal = Number(ratePerAcre) || centVal * 100;
-    if (!clientName.trim() || !valuerName.trim() || !location.trim() || centVal <= 0) return;
+    setSaveError(null);
+
+    if (!clientName.trim()) {
+      setSaveError('Please enter the Applicant Name.');
+      return;
+    }
+    if (!location.trim()) {
+      setSaveError('Please enter the Location (area / colony name).');
+      return;
+    }
+    if (computedRates.perCent <= 0) {
+      setSaveError('Please enter a valid Site Value greater than 0.');
+      return;
+    }
+
+    const centVal = computedRates.perCent;
+    const acreVal = computedRates.perAcre;
+    const bankVal = bankBranch.trim() || 'Independent Valuation';
 
     setSavingPin(true);
-    setSaveError(null);
     try {
       let reportUrl: string | undefined;
       let reportFilename: string | undefined;
@@ -476,7 +588,7 @@ export function GeoValuerApp({
           lat: activeCoords.lat,
           lng: activeCoords.lng,
           clientName: clientName.trim(),
-          valuerName: valuerName.trim(),
+          valuerName: bankVal,
           location: location.trim(),
           ratePerCent: centVal,
           ratePerAcre: acreVal,
@@ -484,6 +596,10 @@ export function GeoValuerApp({
           landType,
           surveyNumber: surveyNumber.trim() || 'N/A',
           notes: notes.trim(),
+          category: pinCategory,
+          customCategoryLabel:
+            pinCategory === 'custom' ? customCategoryLabel.trim() || 'Custom' : undefined,
+          customCategoryColor: pinCategory === 'custom' ? customCategoryColor : undefined,
           ...(reportUrl ? { reportUrl, reportFilename } : {}),
         });
 
@@ -494,7 +610,7 @@ export function GeoValuerApp({
           lat: activeCoords.lat,
           lng: activeCoords.lng,
           clientName: clientName.trim(),
-          valuerName: valuerName.trim(),
+          valuerName: bankVal,
           location: location.trim(),
           ratePerCent: centVal,
           ratePerAcre: acreVal,
@@ -502,6 +618,10 @@ export function GeoValuerApp({
           landType,
           surveyNumber: surveyNumber.trim() || 'N/A',
           notes: notes.trim(),
+          category: pinCategory,
+          customCategoryLabel:
+            pinCategory === 'custom' ? customCategoryLabel.trim() || 'Custom' : undefined,
+          customCategoryColor: pinCategory === 'custom' ? customCategoryColor : undefined,
           reportUrl,
           reportFilename,
         });
@@ -511,7 +631,7 @@ export function GeoValuerApp({
 
       setStoreNotice(getStoreNotice());
       setClientName('');
-      setValuerName('');
+      setBankBranch('');
       setSurveyNumber('');
       setNotes('');
       setUploadedFile(null);
@@ -549,20 +669,32 @@ export function GeoValuerApp({
         setScanStatus(status);
       });
 
+      const missing: string[] = [];
+
       if (extracted.clientName) setClientName(extracted.clientName);
-      if (extracted.valuerName) setValuerName(extracted.valuerName);
+      else missing.push('clientName');
+
+      if (extracted.bankBranch) setBankBranch(extracted.bankBranch);
+      else if (extracted.valuerName) setBankBranch(extracted.valuerName);
+      else missing.push('bankBranch');
+
       if (extracted.location) setLocation(extracted.location);
+      else missing.push('location');
+
       if (extracted.surveyNumber) setSurveyNumber(extracted.surveyNumber);
+      else missing.push('surveyNumber');
+
       if (extracted.year) setYear(extracted.year);
       if (extracted.landType) setLandType(extracted.landType);
 
-      if (extracted.ratePerCent !== undefined) {
-        setRatePerCent(String(extracted.ratePerCent));
-        setRatePerAcre(String(extracted.ratePerAcre ?? extracted.ratePerCent * 100));
-      } else if (extracted.ratePerAcre !== undefined) {
-        setRatePerAcre(String(extracted.ratePerAcre));
-        setRatePerCent(String(Math.round(extracted.ratePerAcre / 100)));
+      if (extracted.siteValue !== undefined && extracted.valueUnit) {
+        setValueUnit(extracted.valueUnit);
+        setSiteValue(String(extracted.siteValue));
+      } else {
+        missing.push('siteValue');
       }
+
+      setMissingScanFields(missing);
 
       if (extracted.lat !== undefined && extracted.lng !== undefined) {
         const nextCoords = { lat: extracted.lat, lng: extracted.lng };
@@ -619,15 +751,25 @@ export function GeoValuerApp({
               type="text"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Paste coordinates (15.8281, 78.0373) or Google Maps link..."
-              className="w-full rounded-full border border-white/15 bg-white/[0.04] py-2 pr-3 pl-9 text-xs text-white placeholder-white/40 outline-none transition-colors focus:border-[#C084FC]/60"
+              placeholder="Search location, coordinates, or Google Maps link..."
+              className="w-full rounded-full border border-white/15 bg-white/[0.04] py-2 pr-8 pl-9 text-xs text-white placeholder-white/40 outline-none transition-colors focus:border-[#C084FC]/60"
             />
+            {(searchInput || locationSearchQuery) && (
+              <button
+                type="button"
+                onClick={clearLocationSearch}
+                aria-label="Clear search"
+                className="absolute top-1/2 right-2.5 -translate-y-1/2 text-white/45 hover:text-white cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
           <button
             type="submit"
             className="btn-primary-pill shrink-0 px-3 py-2 text-xs whitespace-nowrap cursor-pointer"
           >
-            Parse &amp; Pin
+            Search / Pin
           </button>
           <button
             type="button"
@@ -770,32 +912,49 @@ export function GeoValuerApp({
             )}
             {sideTab === 'lookup' ? (
               <div className="space-y-4">
-                {/* Radius Filter Pills */}
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-white/70">Search Radius</span>
-                  <div className="flex gap-1.5">
-                    {RADIUS_OPTIONS.map((r) => (
-                      <button
-                        key={r}
-                        type="button"
-                        onClick={() => setRadiusKm(r)}
-                        className={`rounded-full px-3 py-1 text-xs font-medium transition-all cursor-pointer ${
-                          radiusKm === r
-                            ? 'bg-[#6C3BFF] text-white shadow-[0_0_16px_rgba(108,59,255,0.6)]'
-                            : 'border border-white/15 bg-white/[0.03] text-white/65 hover:text-white'
-                        }`}
-                      >
-                        {r} km
-                      </button>
-                    ))}
+                {/* Radius Filter Pills or Active Location Search Banner */}
+                {locationSearchQuery !== null ? (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-[#C084FC]/35 bg-[#6C3BFF]/15 px-3.5 py-2 text-xs">
+                    <span className="truncate text-[#E9D5FF]">
+                      Location: <strong className="text-white">{locationSearchQuery}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={clearLocationSearch}
+                      className="shrink-0 rounded-full border border-white/20 bg-white/10 px-2.5 py-0.5 text-[10px] font-medium text-white hover:bg-white/20 cursor-pointer"
+                    >
+                      Clear Search
+                    </button>
                   </div>
-                </div>
+                ) : (
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-white/70">Search Radius</span>
+                    <div className="flex gap-1.5">
+                      {RADIUS_OPTIONS.map((r) => (
+                        <button
+                          key={r}
+                          type="button"
+                          onClick={() => setRadiusKm(r)}
+                          className={`rounded-full px-3 py-1 text-xs font-medium transition-all cursor-pointer ${
+                            radiusKm === r
+                              ? 'bg-[#6C3BFF] text-white shadow-[0_0_16px_rgba(108,59,255,0.6)]'
+                              : 'border border-white/15 bg-white/[0.03] text-white/65 hover:text-white'
+                          }`}
+                        >
+                          {r} km
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Summary Card */}
                 <div className="rounded-2xl border border-white/12 bg-[#0A0A1A]/80 p-4">
                   <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
                     <span className="font-display text-xs font-semibold tracking-wider text-[#C084FC] uppercase">
-                      Radius Summary ({radiusKm} km)
+                      {locationSearchQuery !== null
+                        ? 'Location Match Summary'
+                        : `Radius Summary (${radiusKm} km)`}
                     </span>
                     <span className="font-mono text-xs text-white/70">
                       {summary.count} {summary.count === 1 ? 'pin' : 'pins'}
@@ -999,7 +1158,7 @@ export function GeoValuerApp({
                   )}
                 </div>
 
-                <form onSubmit={handleSavePin} className="space-y-3.5">
+                <form onSubmit={handleSavePin} noValidate className="space-y-3.5">
                 {saveError && (
                   <div
                     role="alert"
@@ -1043,69 +1202,191 @@ export function GeoValuerApp({
                 )}
 
                 <div>
-                  <label className="mb-1 block text-[11px] text-white/60">Client Name</label>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-[11px] text-white/60">Applicant Name</label>
+                    {missingScanFields.includes('clientName') && (
+                      <span className="text-[10px] font-medium text-amber-300">Review</span>
+                    )}
+                  </div>
                   <input
                     type="text"
                     required
                     value={clientName}
-                    onChange={(e) => setClientName(e.target.value)}
-                    placeholder="e.g. SBI Kurnool Main / Mr. Reddy"
-                    className="w-full rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 text-xs text-white placeholder-white/35 outline-none focus:border-[#C084FC]/60"
+                    onChange={(e) => {
+                      setClientName(e.target.value);
+                      setMissingScanFields((prev) => prev.filter((f) => f !== 'clientName'));
+                    }}
+                    placeholder="e.g. Mr. K. Srinivas Reddy"
+                    className={`w-full rounded-xl border bg-white/[0.04] px-3.5 py-2.5 text-xs text-white placeholder-white/35 outline-none focus:border-[#C084FC]/60 ${
+                      missingScanFields.includes('clientName')
+                        ? 'border-amber-400/70'
+                        : 'border-white/15'
+                    }`}
                   />
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-[11px] text-white/60">Valuer Name</label>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-[11px] text-white/60">
+                      Bank Name <span className="text-white/35">(optional Branch)</span>
+                    </label>
+                    {missingScanFields.includes('bankBranch') && (
+                      <span className="text-[10px] font-medium text-amber-300">Review</span>
+                    )}
+                  </div>
                   <input
                     type="text"
-                    required
-                    value={valuerName}
-                    onChange={(e) => setValuerName(e.target.value)}
-                    placeholder="e.g. R. Venkatesh, MRICS"
-                    className="w-full rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 text-xs text-white placeholder-white/35 outline-none focus:border-[#C084FC]/60"
+                    value={bankBranch}
+                    onChange={(e) => {
+                      setBankBranch(e.target.value);
+                      setMissingScanFields((prev) => prev.filter((f) => f !== 'bankBranch'));
+                    }}
+                    placeholder="e.g. SBI — Kurnool Main Branch"
+                    className={`w-full rounded-xl border bg-white/[0.04] px-3.5 py-2.5 text-xs text-white placeholder-white/35 outline-none focus:border-[#C084FC]/60 ${
+                      missingScanFields.includes('bankBranch')
+                        ? 'border-amber-400/70'
+                        : 'border-white/15'
+                    }`}
                   />
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-[11px] text-white/60">Location</label>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-[11px] text-white/60">
+                      Location <span className="text-white/35">(area / colony name)</span>
+                    </label>
+                    {missingScanFields.includes('location') && (
+                      <span className="text-[10px] font-medium text-amber-300">Review</span>
+                    )}
+                  </div>
                   <input
                     type="text"
                     required
                     value={location}
-                    onChange={(e) => setLocation(e.target.value)}
+                    onChange={(e) => {
+                      setLocation(e.target.value);
+                      setMissingScanFields((prev) => prev.filter((f) => f !== 'location'));
+                    }}
                     placeholder="e.g. Bellary Road, Kurnool, AP"
-                    className="w-full rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 text-xs text-white placeholder-white/35 outline-none focus:border-[#C084FC]/60"
+                    className={`w-full rounded-xl border bg-white/[0.04] px-3.5 py-2.5 text-xs text-white placeholder-white/35 outline-none focus:border-[#C084FC]/60 ${
+                      missingScanFields.includes('location')
+                        ? 'border-amber-400/70'
+                        : 'border-white/15'
+                    }`}
                   />
                 </div>
 
-                {/* Automatic Per Cent <-> Per Acre Rate Conversion */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="mb-1 block text-[11px] text-white/60">
-                      Rate / Cent (₹)
-                    </label>
+                {/* Site Value with Unit Support (per cent, per sq ft, per acre) */}
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-[11px] text-white/60">Site Value (₹)</label>
+                    {missingScanFields.includes('siteValue') && (
+                      <span className="text-[10px] font-medium text-amber-300">
+                        PMR not found — Review
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-5 gap-2">
                     <input
                       type="number"
                       min={1}
                       required
-                      value={ratePerCent}
-                      onChange={(e) => handleRatePerCentChange(e.target.value)}
-                      className="w-full rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 font-mono text-xs text-white outline-none focus:border-[#C084FC]/60"
+                      value={siteValue}
+                      onChange={(e) => {
+                        setSiteValue(e.target.value);
+                        setMissingScanFields((prev) => prev.filter((f) => f !== 'siteValue'));
+                      }}
+                      placeholder="125000"
+                      className={`col-span-3 rounded-xl border bg-white/[0.04] px-3.5 py-2.5 font-mono text-xs text-white outline-none focus:border-[#C084FC]/60 ${
+                        missingScanFields.includes('siteValue')
+                          ? 'border-amber-400/70'
+                          : 'border-white/15'
+                      }`}
                     />
+                    <select
+                      value={valueUnit}
+                      onChange={(e) =>
+                        setValueUnit(e.target.value as 'cent' | 'sqft' | 'acre')
+                      }
+                      aria-label="Site value unit"
+                      className="col-span-2 rounded-xl border border-white/15 bg-[#0A0A1A] px-2.5 py-2.5 text-xs text-white outline-none focus:border-[#C084FC]/60"
+                    >
+                      <option value="cent">per cent</option>
+                      <option value="sqft">per sq ft</option>
+                      <option value="acre">per acre</option>
+                    </select>
                   </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] text-white/60">
-                      Rate / Acre (₹)
-                    </label>
-                    <input
-                      type="number"
-                      min={100}
-                      required
-                      value={ratePerAcre}
-                      onChange={(e) => handleRatePerAcreChange(e.target.value)}
-                      className="w-full rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 font-mono text-xs text-white outline-none focus:border-[#C084FC]/60"
-                    />
+                  {computedRates.perCent > 0 && (
+                    <p className="mt-1.5 font-mono text-[10px] text-[#C084FC]">
+                      {formatINR(computedRates.perCent)} / cent • {formatINR(computedRates.perAcre)}{' '}
+                      / acre
+                    </p>
+                  )}
+                </div>
+
+                {/* Pin Category Selector */}
+                <div>
+                  <label className="mb-1.5 block text-[11px] text-white/60">Pin Category</label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(['direct', 'enquiry', 'custom'] as PinCategory[]).map((cat) => {
+                      const active = pinCategory === cat;
+                      const meta = CATEGORY_META[cat];
+                      const dotColor = cat === 'custom' ? customCategoryColor : meta.color;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setPinCategory(cat)}
+                          className={`flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-[10px] font-medium transition-all cursor-pointer ${
+                            active
+                              ? 'border-white/50 bg-white/10 text-white'
+                              : 'border-white/12 bg-white/[0.02] text-white/65 hover:text-white'
+                          }`}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: dotColor }}
+                          />
+                          <span className="truncate">{meta.label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
+
+                  {pinCategory === 'custom' && (
+                    <div className="mt-2.5 flex items-center gap-2 rounded-xl border border-white/12 bg-white/[0.02] p-2.5">
+                      <input
+                        type="text"
+                        value={customCategoryLabel}
+                        onChange={(e) => setCustomCategoryLabel(e.target.value)}
+                        placeholder="Custom label (e.g. Corner Plot)"
+                        className="min-w-0 flex-1 rounded-lg border border-white/12 bg-white/[0.04] px-2.5 py-1.5 text-[11px] text-white placeholder-white/35 outline-none focus:border-white/40"
+                      />
+                      <div className="flex items-center gap-1">
+                        {CUSTOM_COLOR_SWATCHES.map((swatch) => (
+                          <button
+                            key={swatch}
+                            type="button"
+                            onClick={() => setCustomCategoryColor(swatch)}
+                            aria-label={`Select color ${swatch}`}
+                            className={`h-5 w-5 rounded-full border transition-transform cursor-pointer ${
+                              customCategoryColor === swatch
+                                ? 'scale-110 border-white'
+                                : 'border-white/20'
+                            }`}
+                            style={{ backgroundColor: swatch }}
+                          />
+                        ))}
+                        <input
+                          type="color"
+                          value={customCategoryColor}
+                          onChange={(e) => setCustomCategoryColor(e.target.value)}
+                          aria-label="Custom pin color"
+                          className="h-6 w-6 cursor-pointer rounded border-0 bg-transparent p-0"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
@@ -1176,15 +1457,18 @@ export function GeoValuerApp({
                   <button
                     type="submit"
                     disabled={savingPin}
-                    className="btn-primary-pill flex-1 py-3 text-xs font-medium disabled:opacity-60 cursor-pointer"
+                    className="btn-primary-pill flex flex-1 items-center justify-center gap-2 py-3 text-xs font-medium disabled:opacity-60 cursor-pointer"
                   >
-                    {savingPin
-                      ? editingPinId
-                        ? 'Updating Pin...'
-                        : 'Saving Pin...'
-                      : editingPinId
-                        ? 'Update Pin'
-                        : 'Save Valuation Pin'}
+                    {savingPin ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        {editingPinId ? 'Updating Pin...' : 'Saving Pin...'}
+                      </>
+                    ) : editingPinId ? (
+                      'Update Pin'
+                    ) : (
+                      'Save Valuation Pin'
+                    )}
                   </button>
                 </div>
 

@@ -7,6 +7,8 @@ export type LandType =
   | 'Industrial'
   | 'Open Plot / Layout';
 
+export type PinCategory = 'direct' | 'enquiry' | 'custom';
+
 export interface ValuationPin {
   id: string;
   lat: number;
@@ -20,6 +22,9 @@ export interface ValuationPin {
   landType: LandType;
   surveyNumber: string;
   notes: string;
+  category?: PinCategory;
+  customCategoryLabel?: string;
+  customCategoryColor?: string;
   reportUrl?: string;
   reportFilename?: string;
   createdAt: string;
@@ -35,6 +40,7 @@ export interface UploadedReportResult {
 
 export interface ValuationRepository {
   listPins(): Promise<ValuationPin[]>;
+  searchPinsByLocation(query: string): Promise<ValuationPin[]>;
   createPin(input: CreatePinInput): Promise<ValuationPin>;
   updatePin(id: string, updates: UpdatePinInput): Promise<ValuationPin>;
   deletePin(id: string): Promise<void>;
@@ -138,6 +144,9 @@ interface ValuationRow {
   notes: string;
   lat: number;
   lng: number;
+  category: string | null;
+  custom_category_label: string | null;
+  custom_category_color: string | null;
   report_url: string | null;
   report_filename: string | null;
   created_at: string;
@@ -145,6 +154,8 @@ interface ValuationRow {
 
 function mapRowToPin(row: ValuationRow): ValuationPin {
   const ratePerCent = Number(row.rate_per_cent);
+  const cat =
+    row.category === 'enquiry' || row.category === 'custom' ? row.category : 'direct';
   return {
     id: row.id,
     lat: Number(row.lat),
@@ -158,6 +169,9 @@ function mapRowToPin(row: ValuationRow): ValuationPin {
     landType: row.land_type as LandType,
     surveyNumber: row.survey_number,
     notes: row.notes ?? '',
+    category: cat,
+    customCategoryLabel: row.custom_category_label ?? undefined,
+    customCategoryColor: row.custom_category_color ?? undefined,
     reportUrl: row.report_url ?? undefined,
     reportFilename: row.report_filename ?? undefined,
     createdAt: row.created_at,
@@ -206,11 +220,36 @@ class SupabaseValuationRepository implements ValuationRepository {
     return (data as ValuationRow[]).map(mapRowToPin);
   }
 
-  async createPin(input: CreatePinInput): Promise<ValuationPin> {
-    if (!supabase) return localFallbackRepo.createPin(input);
+  async searchPinsByLocation(query: string): Promise<ValuationPin[]> {
+    const trimmed = query.trim();
+    if (!trimmed) return this.listPins();
+    if (!supabase) return localFallbackRepo.searchPinsByLocation(trimmed);
 
     const hasSession = await this.hasActiveSession();
     if (!hasSession) {
+      return localFallbackRepo.searchPinsByLocation(trimmed);
+    }
+
+    const { data, error } = await supabase
+      .from('valuations')
+      .select('*')
+      .ilike('location', `%${trimmed}%`)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      console.error('Supabase searchPinsByLocation failed:', error.message);
+      return localFallbackRepo.searchPinsByLocation(trimmed);
+    }
+
+    return (data as ValuationRow[]).map(mapRowToPin);
+  }
+
+  async createPin(input: CreatePinInput): Promise<ValuationPin> {
+    if (!supabase) return localFallbackRepo.createPin(input);
+
+    const { data: sessionData } = await supabase.auth.getSession();
+    const session = sessionData.session;
+    if (!session) {
       lastStoreNotice =
         'Saved to local demo storage. Sign in with a Supabase account to save to cloud.';
       return localFallbackRepo.createPin(input);
@@ -219,6 +258,7 @@ class SupabaseValuationRepository implements ValuationRepository {
     const { data, error } = await supabase
       .from('valuations')
       .insert({
+        user_id: session.user.id,
         client_name: input.clientName,
         valuer_name: input.valuerName,
         location: input.location,
@@ -229,6 +269,9 @@ class SupabaseValuationRepository implements ValuationRepository {
         notes: input.notes,
         lat: input.lat,
         lng: input.lng,
+        category: input.category ?? 'direct',
+        custom_category_label: input.customCategoryLabel ?? null,
+        custom_category_color: input.customCategoryColor ?? null,
         report_url: input.reportUrl ?? null,
         report_filename: input.reportFilename ?? null,
       })
@@ -236,9 +279,9 @@ class SupabaseValuationRepository implements ValuationRepository {
       .single();
 
     if (error || !data) {
-      console.error('Supabase createPin failed:', error?.message);
-      lastStoreNotice = `Cloud save failed (${error?.message ?? 'unknown error'}). Saved locally instead.`;
-      return localFallbackRepo.createPin(input);
+      const msg = error?.message ?? 'Failed to insert valuation pin into Supabase.';
+      console.error('Supabase createPin failed:', msg);
+      throw new Error(msg);
     }
 
     lastStoreNotice = null;
@@ -266,6 +309,11 @@ class SupabaseValuationRepository implements ValuationRepository {
     if (updates.notes !== undefined) payload.notes = updates.notes;
     if (updates.lat !== undefined) payload.lat = updates.lat;
     if (updates.lng !== undefined) payload.lng = updates.lng;
+    if (updates.category !== undefined) payload.category = updates.category;
+    if (updates.customCategoryLabel !== undefined)
+      payload.custom_category_label = updates.customCategoryLabel;
+    if (updates.customCategoryColor !== undefined)
+      payload.custom_category_color = updates.customCategoryColor;
     if (updates.reportUrl !== undefined) payload.report_url = updates.reportUrl;
     if (updates.reportFilename !== undefined) payload.report_filename = updates.reportFilename;
 
@@ -381,6 +429,13 @@ class LocalValuationRepository implements ValuationRepository {
 
   async listPins(): Promise<ValuationPin[]> {
     return this.readStorage();
+  }
+
+  async searchPinsByLocation(query: string): Promise<ValuationPin[]> {
+    const q = query.trim().toLowerCase();
+    const all = this.readStorage();
+    if (!q) return all;
+    return all.filter((p) => p.location.toLowerCase().includes(q));
   }
 
   async createPin(input: CreatePinInput): Promise<ValuationPin> {

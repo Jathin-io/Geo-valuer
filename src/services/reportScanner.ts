@@ -18,8 +18,11 @@ export interface ScannedReportFields {
   lat?: number;
   lng?: number;
   clientName?: string;
+  bankBranch?: string;
   valuerName?: string;
   location?: string;
+  siteValue?: number;
+  valueUnit?: 'cent' | 'sqft' | 'acre';
   ratePerCent?: number;
   ratePerAcre?: number;
   year?: number;
@@ -75,8 +78,11 @@ async function extractTextFromPdf(
     const page = await pdf.getPage(pageNum);
     const content = await page.getTextContent();
     const pageStr = content.items
-      .map((item) => ('str' in item ? item.str : ''))
-      .join(' ');
+      .map((item) => {
+        if (!('str' in item)) return '';
+        return item.hasEOL ? `${item.str}\n` : `${item.str} `;
+      })
+      .join('');
     embeddedText += `${pageStr}\n`;
   }
 
@@ -163,15 +169,41 @@ export function parseValuationFields(text: string): ScannedReportFields {
     }
   }
 
-  // 2. Client Name
+  // 2. Applicant / Client Name (supports colon/dash OR table-column spacing)
   const clientMatch = text.match(
-    /(?:Client(?:\s*Name)?|Applicant(?:\s*Name)?|Borrower(?:\s*Name)?|Name\s*of\s*Client|Bank\s*\/?\s*Branch)\s*[:\-–]\s*([^\n\r]{3,70})/i
+    /(?:Name\s*of\s*(?:the\s*)?(?:Applicant|Client|Owner|Borrower|Customer)s?|Applicant(?:\s*Name)?|Client(?:\s*Name)?|Borrower(?:\s*Name)?|Owner(?:\s*Name)?|Property\s*belongs\s*to)\s*(?:[:\-–]\s*|\s{2,})([^\n\r]{3,90})/i
   );
   if (clientMatch) {
-    fields.clientName = cleanExtractedLine(clientMatch[1]);
+    const val = cleanFieldValue(clientMatch[1]);
+    if (isMeaningfulText(val)) fields.clientName = val;
   }
 
-  // 3. Valuer Name
+  // 3. Bank Name & Optional Branch
+  const bankMatch = text.match(
+    /(?:Name\s*of\s*(?:the\s*)?Bank|Bank(?:\s*Name)?|Lender|Financial\s*Institution)\s*(?:[:\-–]\s*|\s{2,})([^\n\r]{2,90})/i
+  );
+  const branchMatch = text.match(
+    /(?:Branch(?:\s*Name)?)\s*(?:[:\-–]\s*|\s{2,})([^\n\r]{2,70})/i
+  );
+  let bankStr = bankMatch ? cleanFieldValue(bankMatch[1]) : '';
+  if (!isMeaningfulText(bankStr)) {
+    const knownBank = text.match(
+      /\b(State Bank of India|SBI|HDFC Bank|ICICI Bank|Axis Bank|Union Bank of India|Canara Bank|Bank of Baroda|Punjab National Bank|Indian Bank|Kotak Mahindra Bank|IndusInd Bank|IDBI Bank|Federal Bank|Karur Vysya Bank|Bank of India|Central Bank of India|UCO Bank|Indian Overseas Bank)\b/i
+    );
+    if (knownBank) bankStr = knownBank[1];
+  }
+
+  const branchStr = branchMatch ? cleanFieldValue(branchMatch[1]) : '';
+  if (isMeaningfulText(bankStr)) {
+    fields.bankBranch =
+      isMeaningfulText(branchStr) && !bankStr.toLowerCase().includes(branchStr.toLowerCase())
+        ? `${bankStr} — ${branchStr}`
+        : bankStr;
+  } else if (isMeaningfulText(branchStr)) {
+    fields.bankBranch = branchStr;
+  }
+
+  // 4. Valuer Name
   const valuerMatch = text.match(
     /(?:Valuer(?:\s*Name)?|Appraiser(?:\s*Name)?|Surveyor(?:\s*Name)?|Prepared\s*by|Inspected\s*by)\s*[:\-–]\s*([^\n\r]{3,65})/i
   );
@@ -179,41 +211,51 @@ export function parseValuationFields(text: string): ScannedReportFields {
     fields.valuerName = cleanExtractedLine(valuerMatch[1]);
   }
 
-  // 4. Location / Situation
+  // 5. Location / Locality / Colony
   const locationMatch = text.match(
-    /(?:Location|Property\s*Address|Situation\s*of\s*Property|Locality|Village\s*\/?\s*Mandal)\s*[:\-–]\s*([^\n\r]{4,90})/i
+    /(?:Location|Property\s*Address|Situation(?:\s*of\s*Property)?|Locality|Colony|Area|Village\s*\/?\s*Mandal)\s*[:\-–]\s*([^\n\r]{4,90})/i
   );
   if (locationMatch) {
     fields.location = cleanExtractedLine(locationMatch[1]);
   }
 
-  // 5. Survey Number (Sy.No, Survey No, S.No)
+  // 6. Plot Number / Survey Number
   const surveyMatch = text.match(
-    /(?:Sy\.?\s*No\.?|Survey\s*No\.?|S\.?\s*No\.?|T\.?S\.?\s*No\.?)\s*[:\-–#]?\s*([A-Za-z0-9/\-]{1,24}(?:\s*[,&]\s*[A-Za-z0-9/\-]{1,16})?)/i
+    /(?:Plot\s*No\.?|Sy\.?\s*No\.?|Survey\s*No\.?|S\.?\s*No\.?|T\.?S\.?\s*No\.?)\s*[:\-–#]?\s*([A-Za-z0-9/\-]{1,24}(?:\s*[,&]\s*[A-Za-z0-9/\-]{1,16})?)/i
   );
   if (surveyMatch) {
-    fields.surveyNumber = `Sy. ${cleanExtractedLine(surveyMatch[1])}`.replace(/^Sy\.\s*Sy\.?\s*/i, 'Sy. ');
+    fields.surveyNumber = cleanExtractedLine(surveyMatch[1]);
   }
 
-  // 6. Rate (detect per-cent vs per-acre)
-  const centRateMatch = text.match(
-    /(?:Rs\.?|INR|₹)?\s*([\d,]+(?:\.\d+)?)\s*(?:Lakhs?|L)?\s*(?:\/-|per\s*cent|\/\s*cent)/i
+  // 7. Site Value & Unit — STRICTLY target "Value of Land by adopting PMR" / Prevailing Market Rate
+  const pmrSectionMatch = text.match(
+    /(?:Value\s+of\s+Land\s+by\s+adopting\s+PMR|Prevailing\s+Market\s+Rate(?:\s*\(PMR\))?|Adopting\s+PMR)\s*[:\-–]?\s*([^\n\r]{1,120}(?:\n[^\n\r]{1,100})?)/i
   );
-  const acreRateMatch = text.match(
-    /(?:Rs\.?|INR|₹)?\s*([\d,]+(?:\.\d+)?)\s*(?:Lakhs?|L)?\s*(?:\/-|per\s*acre|\/\s*acre)/i
-  );
-
-  if (centRateMatch) {
-    const parsedRate = parseIndianRate(centRateMatch[0], centRateMatch[1]);
-    if (parsedRate > 0) {
-      fields.ratePerCent = Math.round(parsedRate);
-      fields.ratePerAcre = Math.round(parsedRate * 100);
-    }
-  } else if (acreRateMatch) {
-    const parsedRate = parseIndianRate(acreRateMatch[0], acreRateMatch[1]);
-    if (parsedRate > 0) {
-      fields.ratePerAcre = Math.round(parsedRate);
-      fields.ratePerCent = Math.round(parsedRate / 100);
+  if (pmrSectionMatch) {
+    const pmrSnippet = pmrSectionMatch[1];
+    const rateMatch = pmrSnippet.match(
+      /(?:Rs\.?|INR|₹)?\s*([\d,]+(?:\.\d+)?)\s*(?:Lakhs?|L)?\s*(?:\/-|per\s*(?:sq\.?\s*ft\.?|sft|cent|acre)|\/\s*(?:sq\.?\s*ft\.?|sft|cent|acre))?/i
+    );
+    if (rateMatch) {
+      const parsedRate = parseIndianRate(rateMatch[0], rateMatch[1]);
+      if (parsedRate > 0) {
+        let unit: 'cent' | 'sqft' | 'acre' = 'cent';
+        if (/\b(?:sq\.?\s*ft\.?|sft|sqft)\b/i.test(pmrSnippet)) {
+          unit = 'sqft';
+          fields.ratePerCent = Math.round(parsedRate * 435.6);
+          fields.ratePerAcre = Math.round(parsedRate * 43560);
+        } else if (/\bacre\b/i.test(pmrSnippet)) {
+          unit = 'acre';
+          fields.ratePerAcre = Math.round(parsedRate);
+          fields.ratePerCent = Math.round(parsedRate / 100);
+        } else {
+          unit = 'cent';
+          fields.ratePerCent = Math.round(parsedRate);
+          fields.ratePerAcre = Math.round(parsedRate * 100);
+        }
+        fields.siteValue = Math.round(parsedRate);
+        fields.valueUnit = unit;
+      }
     }
   }
 
@@ -246,8 +288,23 @@ export function parseValuationFields(text: string): ScannedReportFields {
   return fields;
 }
 
+function isMeaningfulText(val: string): boolean {
+  if (!val || val.length < 2) return false;
+  // Reject pure numbers, punctuation, or row indices like "1", "1.", "2)"
+  if (/^[\d.\-/()\s]+$/.test(val)) return false;
+  return /[a-zA-Z]{2,}/.test(val);
+}
+
+function cleanFieldValue(raw: string): string {
+  const nextLabelPattern =
+    /\s+\b(?:Bank(?:\s*Name)?|Branch(?:\s*Name)?|Applicant(?:\s*Name)?|Client(?:\s*Name)?|Borrower(?:\s*Name)?|Location|Property\s*Address|Situation|Survey\s*No\.?|Sy\.?\s*No\.?|Plot\s*No\.?|Date|Contact|Phone|Mobile|Email|Ref\.?|IFSC|Valuer|Rate|PMR|Extent|Area)\s*[:\-–]/i;
+  const idx = raw.search(nextLabelPattern);
+  const sliced = idx >= 0 ? raw.slice(0, idx) : raw;
+  return cleanExtractedLine(sliced);
+}
+
 function cleanExtractedLine(raw: string): string {
-  return raw.replace(/\s+/g, ' ').replace(/[,;:\s]+$/, '').trim();
+  return raw.replace(/\s+/g, ' ').replace(/[,;:\-|/\s]+$/, '').trim();
 }
 
 function parseIndianRate(fullMatch: string, numericPart: string): number {

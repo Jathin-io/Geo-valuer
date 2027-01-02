@@ -23,9 +23,18 @@ create table if not exists public.valuations (
   created_at timestamptz not null default now()
 );
 
--- Ensure user_id column exists if table was created earlier
+-- Ensure user_id and category columns exist if table was created earlier
 alter table public.valuations
   add column if not exists user_id uuid references auth.users(id) on delete cascade default auth.uid();
+
+alter table public.valuations
+  add column if not exists category text not null default 'direct';
+
+alter table public.valuations
+  add column if not exists custom_category_label text;
+
+alter table public.valuations
+  add column if not exists custom_category_color text;
 
 -- Ensure authenticated role has table privileges
 grant usage on schema public to authenticated;
